@@ -21,16 +21,19 @@ const env = loadEnv('development', process.cwd(), '')
 // 未配置时回退到默认端口 14010，避免代理目标为空导致 dev server 启动失败。
 const backendTarget = env.VITE_APP_PROXY_TARGET || 'http://localhost:14010'
 
-// 开发环境下项目入口是 doc.html 而非 index.html，访问根路径会 404；
-// 这里在 dev server 中间件中把 "/" 内部改写到 "/doc.html"，让 `npm run dev` 后
-// 直接打开 http://localhost:5173/ 也能进入文档页面（仅影响 dev，不改变构建产物）。
+// 开发环境下项目入口是 doc.html 而非 index.html，终端打印的根链接会 404；
+// 这里在 dev server 中间件中把 "/" 重定向到 "/doc.html"，让点击终端链接时
+// 直接进入 http://localhost:5173/doc.html（仅影响 dev，不改变构建产物）。
 function devDocEntry() {
   return {
     name: 'knife4j-dev-doc-entry',
     configureServer(server) {
-      server.middlewares.use((req, _res, next) => {
+      server.middlewares.use((req, res, next) => {
         if (!req.url || req.url === '/' || req.url.startsWith('/?')) {
-          req.url = '/doc.html' + req.url.slice(1)
+          res.statusCode = 302
+          res.setHeader('Location', '/doc.html' + (req.url && req.url.startsWith('/?') ? req.url.slice(1) : ''))
+          res.end()
+          return
         }
         next()
       })
@@ -73,8 +76,6 @@ export default defineConfig({
   },
   server: {
     host: true,
-    // 与 ui 模板保持一致：启动 dev server 后默认打开浏览器并进入文档页
-    open: '/doc.html',
     proxy: {
       // 后端 knife4go 将 API 文档 JSON 端点注册在 /swagger/doc.json，
       // /swagger 前缀的请求原样透传到后端，不做 rewrite。
