@@ -2137,6 +2137,17 @@ SwaggerBootstrapUi.prototype.analysisDefinitionRefTableModel = function (instanc
                     for (var pkey in props) {
                       var p = props[pkey];
                       p.refType = that.getSwaggerModelRefType(p, oas2);
+                      // allOf 引用的目标定义（swag 会为带描述的引用字段生成 allOf:[{$ref}])
+                      var refDef = null;
+                      if (KUtils.checkUndefined(p.refType) && definitions != null) {
+                        refDef = definitions[p.refType];
+                      }
+                      // 标量引用(如 string 枚举类型 comm.Platform)沿用目标类型展示, 仅把 schema 指向引用模型
+                      var isScalarRef = refDef != null && !refDef.hasOwnProperty('properties') && KUtils.checkIsBasicType(KUtils.propValue('type', refDef, ''));
+                      var pType = KUtils.propValue('type', p, '');
+                      if ((pType == '' || pType == null) && refDef != null) {
+                        pType = KUtils.propValue('type', refDef, '');
+                      }
                       // console.log("当前p:", JSON.parse(JSON.stringify(p)));
                       var refp = new SwaggerBootstrapUiParameter();
                       refp.pid = originalTreeTableModel.id;
@@ -2145,17 +2156,19 @@ SwaggerBootstrapUi.prototype.analysisDefinitionRefTableModel = function (instanc
                       refp.parentTypes.push(key);
                       // refp.level = minfo.level + 1;
                       refp.name = pkey;
-                      refp.type = p.type;
+                      refp.type = pType;
                       // 判断format
                       var _format = KUtils.propValue('format', p, '');
                       if (KUtils.strNotBlank(_format)) {
                         refp.type = refp.type + '(' + _format + ')';
                       }
                       // 判断非array
-                      if (p.type != 'array') {
+                      if (pType != 'array') {
                         if (p.refType != null && p.refType != undefined && p.refType != '') {
                           // 修复针对schema类型的参数,显示类型为schema类型
-                          refp.type = p.refType;
+                          if (!isScalarRef) {
+                            refp.type = p.refType;
+                          }
                         }
                       }
                       // refp.in = minfo.in;
@@ -2177,15 +2190,20 @@ SwaggerBootstrapUi.prototype.analysisDefinitionRefTableModel = function (instanc
                         refp.value = p.default;
                       }
                       var description = KUtils.propValue('description', p, '');
-                      // 判断是否包含枚举
+                      // 判断是否包含枚举(直接声明或 allOf 引用的目标定义声明)
                       if (p.hasOwnProperty('enum')) {
+                        refp.enum = p.enum;
                         description = KUtils.enumAvalibleLabel(that.i18nInstance, p.enum, description);
                         // console.log("当前枚举description:", description);
                       }
                       // 处理枚举列表类型的参数
                       else if (p.items && p.items.hasOwnProperty('enum')) {
+                        refp.enum = p.items.enum;
                         description = KUtils.enumAvalibleLabel(that.i18nInstance, p.items.enum, description);
                         // console.log("当前枚举description:", description);
+                      } else if (refDef != null && refDef.hasOwnProperty('enum')) {
+                        refp.enum = refDef.enum;
+                        description = KUtils.enumAvalibleLabel(that.i18nInstance, refDef.enum, description);
                       }
                       refp.description = KUtils.replaceMultipLineStr(description);
                       //console.log('key:', pkey, ",desc:", KUtils.replaceMultipLineStr(description))
@@ -2207,7 +2225,7 @@ SwaggerBootstrapUi.prototype.analysisDefinitionRefTableModel = function (instanc
                         // 属性名称不同,或者ref类型不同
                         var deepDef = that.getOriginalDefinitionByName(p.refType, definitions);
                         //判断description,如果是class，再赋值一次
-                        if (!KUtils.checkUndefined(refp.description)) {
+                        if (!isScalarRef && !KUtils.checkUndefined(refp.description)) {
                           //console.log("aa")
                           refp.description = KUtils.propValue('description', deepDef, '');
                         }
@@ -2215,7 +2233,7 @@ SwaggerBootstrapUi.prototype.analysisDefinitionRefTableModel = function (instanc
                         //console.log('def,', definitions)
                         // console.log('find-deepdef')
                         // console.log(deepDef)
-                        if (KUtils.checkUndefined(deepDef)) {
+                        if (KUtils.checkUndefined(deepDef) && !isScalarRef) {
                           if (!refp.parentTypes.includes(p.refType)) {
                             deepSwaggerModelsTreeTableRefParameter(refp, definitions, deepDef, originalTreeTableModel, that, oas2);
                           }
@@ -2346,6 +2364,31 @@ SwaggerBootstrapUi.prototype.getSwaggerModelRefArray = function (propobj, oas2) 
   return arrayFlag;
 }
 /**
+ * 解析 allOf 包装的 $ref（swag 在 OAS3 中会为带 description 等属性的引用字段生成 allOf:[{$ref:...}]）
+ * @returns {string|null} 引用模型名, 非 allOf 引用返回 null
+ */
+SwaggerBootstrapUi.prototype.getAllOfRefType = function (propobj, oas2) {
+  if (propobj == null || !propobj.hasOwnProperty('allOf')) {
+    return null;
+  }
+  var allOf = propobj['allOf'];
+  if (!Array.isArray(allOf)) {
+    return null;
+  }
+  for (var i = 0; i < allOf.length; i++) {
+    var item = allOf[i];
+    if (item != null && item.hasOwnProperty('$ref')) {
+      var ref = item['$ref'];
+      var regex = new RegExp(KUtils.oasmodel(oas2), 'ig');
+      if (regex.test(ref)) {
+        return RegExp.$1;
+      }
+    }
+  }
+  return null;
+};
+
+/**
  * 获取当前属性的refType类型
  * @param {*} property
  * @param {*} oas2 是否是2类型
@@ -2418,6 +2461,9 @@ SwaggerBootstrapUi.prototype.getSwaggerModelRefType = function (propobj, oas2) {
       }
     }
   }
+  if ((refType == null || refType === '') && propobj != null && propobj.hasOwnProperty('allOf')) {
+    refType = this.getAllOfRefType(propobj, oas2);
+  }
   return refType;
 
 }
@@ -2449,6 +2495,17 @@ function deepSwaggerModelsTreeTableRefParameter(parentRefp, definitions, deepDef
             for (var pkey in props) {
               var p = props[pkey];
               p.refType = that.getSwaggerModelRefType(p, oas2);
+              // allOf 引用的目标定义（swag 会为带描述的引用字段生成 allOf:[{$ref}])
+              var refDef = null;
+              if (KUtils.checkUndefined(p.refType) && definitions != null) {
+                refDef = definitions[p.refType];
+              }
+              // 标量引用(如 string 枚举类型 comm.Platform)沿用目标类型展示, 仅把 schema 指向引用模型
+              var isScalarRef = refDef != null && !refDef.hasOwnProperty('properties') && KUtils.checkIsBasicType(KUtils.propValue('type', refDef, ''));
+              var pType = KUtils.propValue('type', p, '');
+              if ((pType == '' || pType == null) && refDef != null) {
+                pType = KUtils.propValue('type', refDef, '');
+              }
               var refp = new SwaggerBootstrapUiParameter();
               refp.pid = parentRefp.id;
               refp.readOnly = p.readOnly;
@@ -2458,12 +2515,14 @@ function deepSwaggerModelsTreeTableRefParameter(parentRefp, definitions, deepDef
               refp.parentTypes.push(key)
               refp.level = parentRefp.level + 1;
               refp.name = pkey;
-              refp.type = p.type;
+              refp.type = pType;
               // 判断非array
-              if (p.type != 'array') {
+              if (pType != 'array') {
                 if (p.refType != null && p.refType != undefined && p.refType != '') {
                   // 修复针对schema类型的参数,显示类型为schema类型
-                  refp.type = p.refType;
+                  if (!isScalarRef) {
+                    refp.type = p.refType;
+                  }
                 }
               }
               // 判断format
@@ -2488,10 +2547,14 @@ function deepSwaggerModelsTreeTableRefParameter(parentRefp, definitions, deepDef
                 refp.value = p.default;
               }
               var description = KUtils.propValue('description', p, '');
-              // 判断是否包含枚举
+              // 判断是否包含枚举(直接声明或 allOf 引用的目标定义声明)
               if (p.hasOwnProperty('enum')) {
                 //description = description + '可用值:' + p.enum.join(',');
+                refp.enum = p.enum;
                 description = KUtils.enumAvalibleLabel(that.i18nInstance, p.enum, description);
+              } else if (refDef != null && refDef.hasOwnProperty('enum')) {
+                refp.enum = refDef.enum;
+                description = KUtils.enumAvalibleLabel(that.i18nInstance, refDef.enum, description);
               }
 
               //增加title属性的支持
@@ -2518,7 +2581,7 @@ function deepSwaggerModelsTreeTableRefParameter(parentRefp, definitions, deepDef
                 refp.schema = true;
                 // 属性名称不同,或者ref类型不同
                 var childdeepDef = that.getOriginalDefinitionByName(p.refType, definitions);
-                if (!refp.parentTypes.includes(p.refType)) {
+                if (!isScalarRef && !refp.parentTypes.includes(p.refType)) {
                   deepSwaggerModelsTreeTableRefParameter(refp, definitions, childdeepDef, originalTreeTableModel, that, oas2);
                 }
                 /*  if (!checkDeepTypeAppear(refp.parentTypes, p.refType)) {
